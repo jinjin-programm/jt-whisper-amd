@@ -67,6 +67,13 @@ Plans:
 
 ## Phase 3: Polish & Output (Week 3)
 
+**Plans:** 3 plans
+
+Plans:
+- [x] 03-01-PLAN.md — SRT/VTT Export (timestamped subtitle export)
+- [x] 03-02-PLAN.md — Discord Webhook Integration
+- [x] 03-03-PLAN.md — End-to-End Testing & Documentation
+
 ### 3.1 - SRT/VTT Export
 - Add timestamped output generation
 - Export to SRT and VTT formats
