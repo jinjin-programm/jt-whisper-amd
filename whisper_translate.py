@@ -14,6 +14,13 @@ import sys
 import os
 import json
 import argparse
+
+# Ensure stdout supports UTF-8
+if sys.stdout.encoding.lower() != 'utf-8':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except AttributeError:
+        pass
 import signal
 import queue
 import threading
