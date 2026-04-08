@@ -888,6 +888,103 @@ class TranslationEngine:
 
 
 # ============================================================
+# Subtitle Timestamp Tracker (for SRT/VTT export)
+# ============================================================
+class SubtitleTimestampTracker:
+    """Tracks subtitle segments with timestamps for SRT/VTT export."""
+    
+    def __init__(self, chunk_duration: float = 1.5):
+        self.chunk_duration = chunk_duration
+        self._segments = []  # List of dicts: {start_time, end_time, src_text, dst_text}
+        self._current_start = 0.0
+    
+    def add_segment(self, src_text: str, dst_text: str = ""):
+        """Add a new subtitle segment with auto-incrementing timestamps."""
+        if not src_text:
+            return
+        
+        start_time = self._current_start
+        end_time = start_time + self.chunk_duration
+        
+        self._segments.append({
+            "start_time": start_time,
+            "end_time": end_time,
+            "src_text": src_text.strip(),
+            "dst_text": dst_text.strip() if dst_text else ""
+        })
+        
+        # Increment start time for next segment
+        self._current_start = end_time
+    
+    def get_segments(self) -> list:
+        """Return all recorded segments."""
+        return self._segments.copy()
+    
+    def clear(self):
+        """Reset tracker for new session."""
+        self._segments.clear()
+        self._current_start = 0.0
+    
+    def __len__(self):
+        return len(self._segments)
+
+
+def _format_srt_time(seconds: float) -> str:
+    """Format seconds to SRT timestamp: HH:MM:SS,mmm"""
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    millis = int((seconds - int(seconds)) * 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _format_vtt_time(seconds: float) -> str:
+    """Format seconds to VTT timestamp: HH:MM:SS.mmm"""
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    millis = int((seconds - int(seconds)) * 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+
+
+def export_srt(segments: list, output_path: str):
+    """Export segments to SRT subtitle format."""
+    lines = []
+    for i, seg in enumerate(segments, 1):
+        lines.append(str(i))
+        start_ts = _format_srt_time(seg["start_time"])
+        end_ts = _format_srt_time(seg["end_time"])
+        lines.append(f"{start_ts} --> {end_ts}")
+        lines.append(seg["src_text"])
+        if seg["dst_text"]:
+            lines.append(seg["dst_text"])
+        lines.append("")  # Empty line between entries
+    
+    content = "\n".join(lines)
+    # Write with UTF-8 BOM for compatibility
+    with open(output_path, "w", encoding="utf-8-sig") as f:
+        f.write(content)
+
+
+def export_vtt(segments: list, output_path: str):
+    """Export segments to WebVTT subtitle format."""
+    lines = ["WEBVTT", ""]  # VTT header
+    for i, seg in enumerate(segments, 1):
+        lines.append(str(i))  # Cue identifier
+        start_ts = _format_vtt_time(seg["start_time"])
+        end_ts = _format_vtt_time(seg["end_time"])
+        lines.append(f"{start_ts} --> {end_ts}")
+        lines.append(seg["src_text"])
+        if seg["dst_text"]:
+            lines.append(f"- {seg['dst_text']}")
+        lines.append("")  # Empty line between entries
+    
+    content = "\n".join(lines)
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(content)
+
+
+# ============================================================
 # Main Application
 # ============================================================
 class JtWhisperApp:
@@ -899,11 +996,39 @@ class JtWhisperApp:
         self.overlay = None
         self.app = None
         
+        # Subtitle timestamp tracker
+        self.timestamp_tracker = SubtitleTimestampTracker(
+            chunk_duration=args.get('chunk_duration', CHUNK_DURATION_SEC)
+        )
+        
         self.audio_buffer = []
         self.buffer_lock = threading.Lock()
         self.running = False
         self._worker_thread = None
+    
+    def _do_export(self):
+        """Export recorded segments if paths configured."""
+        export_srt_path = self.args.get('export_srt')
+        export_vtt_path = self.args.get('export_vtt')
         
+        segments = self.timestamp_tracker.get_segments()
+        if not segments:
+            return
+        
+        if export_srt_path:
+            try:
+                export_srt(segments, export_srt_path)
+                print(f"Exported {len(segments)} segments to SRT: {export_srt_path}")
+            except Exception as e:
+                print(f"Failed to export SRT: {e}")
+        
+        if export_vtt_path:
+            try:
+                export_vtt(segments, export_vtt_path)
+                print(f"Exported {len(segments)} segments to VTT: {export_vtt_path}")
+            except Exception as e:
+                print(f"Failed to export VTT: {e}")
+    
     def run(self):
         # Setup signal handlers
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -1037,9 +1162,11 @@ class JtWhisperApp:
             print("\n\nStopping...")
             self.running = False
         
-        # Cleanup
+        # Cleanup - auto-export if paths configured
         if self.audio_capture:
             self.audio_capture.stop()
+        
+        self._do_export()
         
         return 0
 
@@ -1068,11 +1195,16 @@ class JtWhisperApp:
                 dst_text = self.translation_engine.translate(src_text, detected_lang, tgt_lang)
                 if dst_text != src_text:
                     print(f"  → [{tgt_lang}] {dst_text}")
+                
+                # Add to timestamp tracker for export
+                self.timestamp_tracker.add_segment(src_text, dst_text)
+                
                 if self.overlay:
                     self.overlay.update_subtitle(src_text, dst_text)
     
     def _signal_handler(self, signum, frame):
         print("\n\nReceived interrupt signal...")
+        self._do_export()
         sys.exit(0)
 
 
@@ -1089,6 +1221,8 @@ def main():
     parser.add_argument('--chunk-duration', type=int, default=CHUNK_DURATION_SEC, help='Audio chunk duration in seconds')
     parser.add_argument('--list-devices', action='store_true', help='List audio devices and exit')
     parser.add_argument('--no-server', action='store_true', help='Skip whisper-server, use subprocess mode')
+    parser.add_argument('--export-srt', type=str, default=None, help='Export session to SRT file on exit')
+    parser.add_argument('--export-vtt', type=str, default=None, help='Export session to VTT file on exit')
     
     args = parser.parse_args()
     args_dict = vars(args)
