@@ -1135,6 +1135,7 @@ class JtWhisperApp:
         self.translation_engine = None
         self.overlay = None
         self.app = None
+        self.discord_webhook = None  # Discord webhook handler
         
         # Subtitle timestamp tracker
         self.timestamp_tracker = SubtitleTimestampTracker(
@@ -1168,6 +1169,46 @@ class JtWhisperApp:
                 print(f"Exported {len(segments)} segments to VTT: {export_vtt_path}")
             except Exception as e:
                 print(f"Failed to export VTT: {e}")
+    
+    def _init_discord_webhook(self):
+        """Initialize Discord webhook from config or CLI args."""
+        # Check CLI args first (highest priority)
+        discord_url = self.args.get('discord_webhook')
+        discord_no = self.args.get('no_discord_webhook', False)
+        discord_dry = self.args.get('discord_dry_run', False)
+        
+        # If CLI says disable, skip entirely
+        if discord_no:
+            return
+        
+        # If CLI provides URL, use it
+        if not discord_url:
+            # Load from config file
+            config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.planning', 'config.json')
+            if os.path.exists(config_path):
+                try:
+                    with open(config_path, 'r', encoding='utf-8') as f:
+                        cfg = json.load(f)
+                    discord_cfg = cfg.get('discord_webhook', {})
+                    if discord_cfg.get('enabled') and discord_cfg.get('url'):
+                        discord_url = discord_cfg.get('url')
+                        if not discord_dry:
+                            discord_dry = discord_cfg.get('dry_run', False)
+                except Exception as e:
+                    print(f"[Discord] Failed to load config: {e}")
+        
+        # Initialize webhook if URL provided
+        if discord_url:
+            rate_limit = self.args.get('discord_rate_limit_ms', 200)
+            self.discord_webhook = DiscordWebhook(
+                webhook_url=discord_url,
+                rate_limit_ms=rate_limit,
+                dry_run=discord_dry
+            )
+            if discord_dry:
+                print("[Discord] Dry-run mode enabled - will simulate sends")
+            else:
+                print(f"[Discord] Webhook configured: {discord_url[:50]}...")
     
     def run(self):
         # Setup signal handlers
@@ -1234,6 +1275,9 @@ class JtWhisperApp:
             llm_host=self.args.get('llm_host'),
             model=self.args.get('llm_model')
         )
+        
+        # Step 4b: Initialize Discord webhook (if configured)
+        self._init_discord_webhook()
         
         # Step 5: Initialize PyQt6 overlay
         if HAS_PYQT6:
@@ -1341,6 +1385,15 @@ class JtWhisperApp:
                 
                 if self.overlay:
                     self.overlay.update_subtitle(src_text, dst_text)
+                
+                # Send to Discord webhook if configured
+                if self.discord_webhook:
+                    self.discord_webhook.send_transcription(
+                        source_lang=detected_lang,
+                        source_text=src_text,
+                        translated_text=dst_text if dst_text != src_text else None,
+                        target_lang=tgt_lang
+                    )
     
     def _signal_handler(self, signum, frame):
         print("\n\nReceived interrupt signal...")
@@ -1363,6 +1416,9 @@ def main():
     parser.add_argument('--no-server', action='store_true', help='Skip whisper-server, use subprocess mode')
     parser.add_argument('--export-srt', type=str, default=None, help='Export session to SRT file on exit')
     parser.add_argument('--export-vtt', type=str, default=None, help='Export session to VTT file on exit')
+    parser.add_argument('--discord-webhook', type=str, default=None, help='Discord webhook URL for forwarding subtitles')
+    parser.add_argument('--no-discord-webhook', action='store_true', help='Disable Discord webhook even if configured')
+    parser.add_argument('--discord-dry-run', action='store_true', help='Simulate Discord webhook sending without actually sending')
     
     args = parser.parse_args()
     args_dict = vars(args)

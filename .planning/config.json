@@ -1,0 +1,13 @@
+{
+  "workflow": {
+    "_auto_chain_active": false
+  },
+  "discord_webhook": {
+    "enabled": false,
+    "url": "",
+    "forward_source": true,
+    "forward_translation": true,
+    "rate_limit_ms": 200,
+    "dry_run": false
+  }
+}
