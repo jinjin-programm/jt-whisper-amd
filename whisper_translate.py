@@ -59,6 +59,146 @@ try:
 except ImportError:
     HAS_REQUESTS = False
 
+
+# ============================================================
+# Discord Webhook Integration
+# ============================================================
+class DiscordWebhook:
+    """
+    Discord webhook sender with rate limiting and retry logic.
+    Supports dry-run mode for testing without sending to Discord.
+    """
+    
+    def __init__(self, webhook_url: str = None, rate_limit_ms: int = 200, dry_run: bool = False):
+        self.webhook_url = webhook_url
+        self.rate_limit_ms = rate_limit_ms
+        self.dry_run = dry_run
+        self._last_request_time = 0
+        self._min_interval = rate_limit_ms / 1000.0
+        
+        # Discord embed color (green for success)
+        self.EMBED_COLOR = 65280
+    
+    def _rate_limit_wait(self):
+        """Apply rate limiting to prevent 429 errors."""
+        import time
+        now = time.time()
+        elapsed = now - self._last_request_time
+        if elapsed < self._min_interval:
+            time.sleep(self._min_interval - elapsed)
+        self._last_request_time = time.time()
+    
+    def send_message(self, content: str = None, embed_title: str = None, 
+                     embed_description: str = None, embed_color: int = None) -> bool:
+        """
+        Send message to Discord via webhook.
+        
+        Args:
+            content: Plain text content (shown before embeds)
+            embed_title: Embed title
+            embed_description: Embed description body
+            embed_color: Embed color (int, default green 65280)
+        
+        Returns:
+            bool: True if sent successfully (or dry-run simulated)
+        """
+        if not self.webhook_url:
+            return False
+        
+        if self.dry_run:
+            print(f"[Discord Dry-Run] Would send:")
+            if content:
+                print(f"  Content: {content[:200]}...")
+            if embed_title:
+                print(f"  Embed Title: {embed_title}")
+            if embed_description:
+                print(f"  Embed Description: {embed_description[:200]}...")
+            return True
+        
+        if not HAS_REQUESTS:
+            print("[DiscordWebhook] requests library not available")
+            return False
+        
+        self._rate_limit_wait()
+        
+        payload = {}
+        if content:
+            payload["content"] = content
+        
+        if embed_title or embed_description:
+            embed = {}
+            if embed_title:
+                embed["title"] = embed_title
+            if embed_description:
+                embed["description"] = embed_description[:2000]  # Discord limit
+            embed["color"] = embed_color if embed_color is not None else self.EMBED_COLOR
+            payload["embeds"] = [embed]
+        
+        if not payload:
+            return False
+        
+        # Retry with exponential backoff
+        for attempt in range(3):
+            try:
+                resp = requests.post(
+                    self.webhook_url,
+                    json=payload,
+                    timeout=10
+                )
+                if resp.status_code == 204:
+                    return True
+                elif resp.status_code == 429:
+                    # Rate limited - wait and retry
+                    retry_after = int(resp.headers.get('Retry-After', 1))
+                    print(f"[DiscordWebhook] Rate limited, waiting {retry_after}s...")
+                    time.sleep(retry_after)
+                    continue
+                else:
+                    print(f"[DiscordWebhook] HTTP {resp.status_code}: {resp.text[:100]}")
+                    return False
+            except requests.exceptions.RequestException as e:
+                print(f"[DiscordWebhook] Request error (attempt {attempt+1}): {e}")
+                if attempt < 2:
+                    time.sleep(2 ** attempt)  # Exponential backoff
+                continue
+        
+        return False
+    
+    def send_transcription(self, source_lang: str, source_text: str, 
+                          translated_text: str = None, target_lang: str = None) -> bool:
+        """
+        Send transcription and optional translation to Discord.
+        
+        Args:
+            source_lang: Detected source language code
+            source_text: Original transcribed text
+            translated_text: Translated text (optional)
+            target_lang: Target language code (optional)
+        
+        Returns:
+            bool: True if sent successfully
+        """
+        if not self.webhook_url and not self.dry_run:
+            return False
+        
+        # Content shows source text
+        content = f"[{source_lang.upper()}] {source_text[:500]}"
+        
+        # Embed shows translation if available
+        embed_title = None
+        embed_desc = None
+        
+        if translated_text and target_lang:
+            embed_title = f"Translation → {target_lang.upper()}"
+            embed_desc = translated_text[:2000]
+        
+        return self.send_message(
+            content=content,
+            embed_title=embed_title,
+            embed_description=embed_desc
+        )
+
+
 # ============================================================
 # Configuration
 # ============================================================
